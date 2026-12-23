@@ -148,6 +148,72 @@ test('una recepción conserva un único evento al reenviar el QR tras reiniciar'
   }
 });
 
+test('un cambio de estado no se confirma si la persistencia falla', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ayudaec-donation-status-'));
+  const env = {
+    PERSISTENCE_DIR: dir,
+    PERSISTENCE_DISABLED: '0',
+    LOPDP_HMAC_KEY: randomUUID(),
+    RECEIPT_SIGNING_KEY: randomUUID(),
+    PHASE2_CONTACT_KEY: randomUUID(),
+  };
+  let server: StartedServer | undefined;
+  try {
+    server = await startTestServer(env);
+    const createdResponse = await fetch(server.baseUrl + '/api/v1/donations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sample),
+    });
+    assert.equal(createdResponse.status, 201);
+    const { donation: created } = await createdResponse.json() as {
+      donation: { folio: string; updated_at: string };
+    };
+
+    const snapshot = join(dir, 'donations.json');
+    await rename(snapshot, snapshot + '.before');
+    await mkdir(snapshot);
+
+    const failed = await fetch(server.baseUrl + '/api/v1/donations/' + created.folio + '/status', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...teamHeaders('coordinator') },
+      body: JSON.stringify({ status: 'almacenado', note: 'Cambio sintético' }),
+    });
+    assert.equal(failed.status, 503);
+
+    const afterFailure = await fetch(server.baseUrl + '/api/v1/donations', {
+      headers: teamHeaders('coordinator'),
+    }).then(res => res.json()) as { donations: Array<Record<string, any>> };
+    assert.equal(afterFailure.donations[0].status, 'comprometido');
+    assert.equal(afterFailure.donations[0].updated_at, created.updated_at);
+    assert.equal(afterFailure.donations[0].history.length, 1);
+
+    await rmdir(snapshot);
+    await rename(snapshot + '.before', snapshot);
+    await server.stop();
+    server = await startTestServer(env);
+
+    const afterRestart = await fetch(server.baseUrl + '/api/v1/donations', {
+      headers: teamHeaders('coordinator'),
+    }).then(res => res.json()) as { donations: Array<Record<string, any>> };
+    assert.equal(afterRestart.donations[0].status, 'comprometido');
+    assert.equal(afterRestart.donations[0].history.length, 1);
+
+    const retry = await fetch(server.baseUrl + '/api/v1/donations/' + created.folio + '/status', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...teamHeaders('coordinator') },
+      body: JSON.stringify({ status: 'almacenado', note: 'Reintento sintético' }),
+    });
+    assert.equal(retry.status, 200);
+    const retried = (await retry.json()).donation as Record<string, any>;
+    assert.equal(retried.status, 'almacenado');
+    assert.equal(retried.history.length, 2);
+  } finally {
+    await server?.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('la primera lectura tardía respeta el estado logístico y la verificación independiente', async t => {
   const server = await startTestServer({
     PERSISTENCE_DISABLED: '1', REDIR_API_KEY: '', REDIR_OAUTH_ACCESS_TOKEN: '',

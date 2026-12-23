@@ -423,15 +423,23 @@ export function transitionDonationStatus(
     };
   }
 
+  const previousStatus = lot.status;
+  const previousUpdatedAt = lot.updated_at;
+  const previousHistory = lot.history;
   const now = new Date().toISOString();
   lot.status = nextStatus;
   lot.updated_at = now;
-  lot.history.push({
+  lot.history = [...lot.history, {
     status: nextStatus,
     timestamp: now,
     note: note?.trim().slice(0, 200) || `Estado actualizado a ${nextStatus.replace(/_/g, ' ')}.`,
-  });
-  persistDonationsState();
+  }];
+  if (!persistDonationsState()) {
+    lot.status = previousStatus;
+    lot.updated_at = previousUpdatedAt;
+    lot.history = previousHistory;
+    return { error: 'No se pudo guardar el estado del lote. Vuelve a intentarlo.', statusCode: 503 };
+  }
 
   return { lot: toPublicLot(lot) };
 }
